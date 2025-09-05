@@ -20,6 +20,7 @@ import { saveToolsAsVectorEmbeddings, searchToolsByVector } from './vectorSearch
 import { OpenAPIClient } from '../clients/openapi.js';
 import { getDataService } from './services.js';
 import { getServerDao, ServerConfigWithName } from '../dao/index.js';
+import { error } from 'console';
 
 const servers: { [sessionId: string]: Server } = {};
 
@@ -27,28 +28,98 @@ const serverDao = getServerDao();
 
 // Helper function to set up keep-alive ping for SSE connections
 const setupKeepAlive = (serverInfo: ServerInfo, serverConfig: ServerConfig): void => {
-  // Only set up keep-alive for SSE connections
   if (!(serverInfo.transport instanceof SSEClientTransport)) {
     return;
   }
 
-  // Clear any existing interval first
   if (serverInfo.keepAliveIntervalId) {
     clearInterval(serverInfo.keepAliveIntervalId);
   }
 
-  // Use configured interval or default to 60 seconds for SSE
   const interval = serverConfig.keepAliveInterval || 60000;
+  const maxRetries = serverConfig.maxReconnectRetries || 5;
+  let reconnectAttempts = 0;
 
   serverInfo.keepAliveIntervalId = setInterval(async () => {
     try {
       if (serverInfo.client && serverInfo.status === 'connected') {
         await serverInfo.client.ping();
         console.log(`Keep-alive ping successful for server: ${serverInfo.name}`);
+        reconnectAttempts = 0;
+      } else {
+        throw new Error(`Client not connected for server: ${serverInfo.name}`);
       }
     } catch (error) {
       console.warn(`Keep-alive ping failed for server ${serverInfo.name}:`, error);
-      // TODO Consider handling reconnection logic here if needed
+      
+      if (reconnectAttempts < maxRetries) {
+        reconnectAttempts++;
+        const backoffDelay = Math.min(1000 * Math.pow(2, reconnectAttempts), 30000);
+        
+        console.log(`Attempting reconnection (${reconnectAttempts}/${maxRetries}) for server ${serverInfo.name} after ${backoffDelay}ms`);
+        
+        setTimeout(async () => {
+          try {
+            if (serverInfo.client) {
+              serverInfo.client.close();
+            }
+            if (serverInfo.transport) {
+              serverInfo.transport.close();
+            }
+
+            // Create new transport with stored options
+            const transportOptions = serverInfo.transportOptions || {
+              eventSourceInit: serverConfig.headers ? { headers: serverConfig.headers } : undefined,
+              requestInit: serverConfig.headers ? { headers: serverConfig.headers } : undefined,
+            };
+
+            const transport = new SSEClientTransport(
+              new URL(serverConfig.url || ''),
+              transportOptions
+            );
+
+            if (serverInfo.client) {
+              await serverInfo.client.connect(transport, serverInfo.options || {});
+              serverInfo.transport = transport;
+              serverInfo.transportOptions = transportOptions;
+              serverInfo.status = 'connected';
+              serverInfo.error = null;  // This line is already here but needs to be enforced in all reconnect success paths
+              console.log(`Successfully reconnected to server: ${serverInfo.name}`);
+
+              try {
+                const tools = await serverInfo.client.listTools({}, serverInfo.options || {});
+                if (tools) {
+                  serverInfo.tools = tools.tools.map((tool) => ({
+                    name: `${serverInfo.name}-${tool.name}`,
+                    description: tool.description || '',
+                    inputSchema: cleanInputSchema(tool.inputSchema || {}),
+                  }));
+                  saveToolsAsVectorEmbeddings(serverInfo.name, serverInfo.tools);
+                }
+                // Clear error state after successful tools reload
+                serverInfo.error = null;
+              } catch (listToolsError) {
+                console.warn(
+                  `Failed to reload tools after reconnection for server ${serverInfo.name}:`,
+                  listToolsError
+                );
+                // Don't set error state here since connection is still valid
+              }
+            }
+          } catch (reconnectError) {
+            console.error(
+              `Reconnection attempt ${reconnectAttempts}/${maxRetries} failed for server ${serverInfo.name}:`,
+              reconnectError
+            );
+            serverInfo.status = 'disconnected';
+            serverInfo.error = `Reconnection failed: ${reconnectError}`;
+          }
+        }, backoffDelay);
+      } else {
+        console.error(`Max reconnection attempts (${maxRetries}) reached for server ${serverInfo.name}`);
+        serverInfo.status = 'disconnected';
+        serverInfo.error = 'Max reconnection attempts reached';
+      }
     }
   }, interval);
 
@@ -1282,3 +1353,4 @@ export const createMcpServer = (name: string, version: string, group?: string): 
   server.setRequestHandler(ListPromptsRequestSchema, handleListPromptsRequest);
   return server;
 };
+

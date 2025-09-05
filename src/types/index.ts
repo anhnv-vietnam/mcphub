@@ -177,8 +177,9 @@ export interface ServerConfig {
   enabled?: boolean; // Flag to enable/disable the server
   owner?: string; // Owner of the server, defaults to 'admin' user
   keepAliveInterval?: number; // Keep-alive ping interval in milliseconds (default: 60000ms for SSE servers)
-  tools?: Record<string, { enabled: boolean; description?: string }>; // Tool-specific configurations with enable/disable state and custom descriptions
-  prompts?: Record<string, { enabled: boolean; description?: string }>; // Prompt-specific configurations with enable/disable state and custom descriptions
+  maxReconnectRetries?: number; // Maximum number of reconnection attempts (default: 5)
+  tools?: Record<string, { enabled: boolean; description?: string }>; // Tool-specific configurations
+  prompts?: Record<string, { enabled: boolean; description?: string }>; // Prompt-specific configurations
   options?: Partial<Pick<RequestOptions, 'timeout' | 'resetTimeoutOnProgress' | 'maxTotalTimeout'>>; // MCP request options configuration
   // OpenAPI specific configuration
   openapi?: {
@@ -187,6 +188,11 @@ export interface ServerConfig {
     version?: string; // OpenAPI version (default: '3.1.0')
     security?: OpenAPISecurityConfig; // Security configuration for API calls
   };
+}
+
+export interface TransportOptions {
+  eventSourceInit?: Record<string, any>;
+  requestInit?: Record<string, any>;
 }
 
 // OpenAPI Security Configuration
@@ -231,6 +237,7 @@ export interface ServerInfo {
   prompts: Prompt[]; // List of prompts available on the server
   client?: Client; // Client instance for communication (MCP clients)
   transport?: SSEClientTransport | StdioClientTransport | StreamableHTTPClientTransport; // Transport mechanism used
+  transportOptions?: TransportOptions; // Add transport options to ServerInfo
   openApiClient?: any; // OpenAPI client instance for openapi type servers
   options?: RequestOptions; // Options for requests
   createTime: number; // Timestamp of when the server was created
